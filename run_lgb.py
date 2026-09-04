@@ -28,7 +28,7 @@ from scipy.stats import spearmanr
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from config import DB_PATH, SELECTED_FACTORS, MODEL_CONFIGS, FOLDS, get_fold
+from config import DB_PATH, MODEL_CONFIGS, FOLDS, get_fold, selected_manifest_path
 from pools.spec import get_pool, PoolSpec
 
 from strategies.lgb import (LGBStrategy, walk_forward, buffered_train_end,
@@ -44,8 +44,10 @@ LGB_KWARGS = dict(
     # 2026-08-22 用户裁定：L1 损失（条件中位数估计器）--与输出校准的 L1 斜率
     # 同口径自洽（L2 均值模型 × L1 中位数校准会因右偏标签系统性压小斜率），
     # 且对肥尾标签更稳（早停 eval 同步变为 l1）
+    # 2026-09-04 用户裁定：num_leaves 终值 12（七折实测 16 与 8 相当——20d 逐折
+    # 与 A 统计相同、6d/open2d 混合方向 ≤噪声级——取中值；max_depth=4 不变）
     objective="regression_l1",
-    num_leaves=8,
+    num_leaves=12,
     max_depth=4,
     learning_rate=0.05,
     n_estimators=3000,
@@ -112,18 +114,15 @@ def train_model(
 
     t0 = time.time()
 
-    # ---- factor set: per-model selected list ----
+    # ---- factor set: unified selected list ----
     # 折模式与主窗口同读主清单（2026-09-03 用户裁定：折清单机制退场，
-    # 固定清单折；json 的 train_start/train_end 字段为筛选存档，与折窗无关）
-    selected_path = (Path(__file__).resolve().parent / "factors"
-                     / f"selected_{spec.name}_{model}.json")
-    if selected_path.exists():
-        selected_data = json.loads(selected_path.read_text())
-        use_factors = selected_data["selected_factors"]
-        print(f"  Using {len(use_factors)} pre-selected factors from {selected_path}")
-    else:
-        use_factors = SELECTED_FACTORS
-        print(f"  WARNING: {selected_path.name} not found, falling back to full SELECTED_FACTORS")
+    # 固定清单折；json 的 train_start/train_end 字段为筛选存档，与折窗无关）。
+    # 2026-09-04 用户裁定：全池统一单列表（config.selected_manifest_path 单点），
+    # 缺失即 fail-fast，不回落全清单
+    selected_path = selected_manifest_path(model)
+    selected_data = json.loads(selected_path.read_text())
+    use_factors = selected_data["selected_factors"]
+    print(f"  Using {len(use_factors)} factors from unified manifest {selected_path.name}")
 
     available = [f for f in use_factors if f in factors_raw.columns]
     missing = [f for f in use_factors if f not in factors_raw.columns]

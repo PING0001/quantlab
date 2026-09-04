@@ -25,7 +25,7 @@ dataset（原 run_lgb 模块常量迁入后同源）；标签构造与训练同�
 
 全部通过 exit 0；任一失败 exit 1 并打印明细。本工具是审计件，允许非零
 退出——生产防断流是 forecast_display/generate_lgb.py 三级降级的职责。
-折产物（factors/folds/）由 fold_cv.py 内置 leak_checks 覆盖，此处只查主窗口。
+折产物由 fold_cv.py 内置 leak_checks 覆盖，此处只查主窗口。
 
 Usage:
     python _leak_check.py                       # 默认池（env/微盘）

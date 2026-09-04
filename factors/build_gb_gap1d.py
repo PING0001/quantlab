@@ -13,7 +13,8 @@ mlp_ 前缀保留给深度学习族；列所有权归本脚本。
             Bollinger_width(布林带) + Stochastic_K(KDJ) /
             Gap_pct(当日跳空) + Intraday_return(当日日内收益)
   目标  = open(T+1) / close(T) − 1（后复权口径，除权日不失真；次日停牌样本剔除）
-  模型  = XGBoost 回归（reg:squarederror，保守小树）
+  模型  = XGBoost 回归（reg:squarederror，保守小树；1000 树上限 + 早停 50 轮
+          无改善，训练尾段 10% 交易日验证——2026-09-04 用户裁定，原 300 树固定）
   管道  = expanding walk-forward OOF：2015 起，≥960 交易日出 OOS，每 120 交易日
           重训，训练尾段截 label_buffer=6（目标最远引用 T+1，1+5 安全边际）
   产出  = 池因子表（spec.factor_table）列 gb_gap1d（本脚本拥有列所有权；全历史重建覆盖旧值）
@@ -61,11 +62,29 @@ FORMULA_FACTORS = [
 ]
 
 XGB_PARAMS = dict(
-    objective="reg:squarederror", max_depth=4, n_estimators=300,
+    # 2026-09-04 用户裁定：n_estimators 300→1000 + 早停范式（原 300 树固定无早停）；
+    # 耐心轮数终值 50（同日裁定：先 10 后 50，与主模型 LGB 早停同容忍度）。
+    # 验证集 = fit_segment 尾段 10% 交易日
+    objective="reg:squarederror", max_depth=4, n_estimators=1000,
     learning_rate=0.06, subsample=0.8, colsample_bytree=0.8,
     reg_alpha=0.5, reg_lambda=1.0, tree_method="hist",
-    random_state=42, n_jobs=-1,
+    random_state=42, n_jobs=-1, early_stopping_rounds=50,
 )
+
+
+def fit_segment(X: pd.DataFrame, yt: pd.Series, ok: np.ndarray):
+    """单段拟合：训练行尾段 10% 交易日做早停验证集（时序切分，与主模型
+    validation_fraction=0.10 同约定；eval 指标 rmse）。early stopping 触发时
+    xgboost ≥1.6 的 predict 自动用 best_iteration，无需显式传 iteration_range。"""
+    X_tr, y_tr = X.loc[ok], yt[ok]
+    dts = X_tr.index.get_level_values("date")
+    uniq = dts.unique().sort_values()
+    n_val = max(1, int(len(uniq) * 0.10))
+    val_mask = np.asarray(dts.isin(set(uniq[-n_val:])))
+    m = xgb.XGBRegressor(**XGB_PARAMS)
+    m.fit(X_tr[~val_mask].values, y_tr[~val_mask].values,
+          eval_set=[(X_tr[val_mask].values, y_tr[val_mask].values)], verbose=False)
+    return m
 
 
 def load_panel(spec: PoolSpec) -> tuple[pd.DataFrame, pd.Series]:
@@ -121,16 +140,14 @@ def walk_forward_oof(X: pd.DataFrame, y: pd.Series,
             train_mask = np.asarray(dates < cut_ts)
             ok = train_mask & yt.notna().to_numpy()
             if ok.sum() > 10000:
-                m = xgb.XGBRegressor(**XGB_PARAMS)
-                m.fit(X.loc[ok].values, yt[ok].values)
+                m = fit_segment(X, yt, ok)
                 last = m
         elif not frozen:
             # 满量冻结拟合：用尽截止前全部安全数据，此后模型冻结
             cut_safe = buffered_train_end(list(uniq_all), cutoff_ts, LABEL_BUFFER)
             ok = np.asarray(dates < cut_safe) & yt.notna().to_numpy()
             if ok.sum() > 10000:
-                m = xgb.XGBRegressor(**XGB_PARAMS)
-                m.fit(X.loc[ok].values, yt[ok].values)
+                m = fit_segment(X, yt, ok)
                 last = m
             frozen = True
         if last is not None:
