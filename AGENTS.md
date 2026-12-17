@@ -1,10 +1,12 @@
 # Quantlab — AI Agent Instructions
 
+> **宗旨：维护项目清晰简洁明了**。一个事实一个权威出处；在用或删除，不留死代码、僵尸机制与并行双路径；命名与流程自解释，不读历史也能看懂现状，数字与结论口径明示；复杂度只留给本质难点（防泄漏/防错/锁域），工程便利性的复杂度默认不加。简洁服务于清晰，冲突时以"更明白"为准；新增任何东西（代码/列/文档/规则）前先问：能否不加、能否替换。
+>
 > **🏛 工作区布局**：主仓 `/Users/cui/Projects/quantlab`（`main` 分支）= 现役主线（日常流水线、报告、生产资产）；开发树 `/Users/cui/Projects/quantlab-dev`（`dev` 分支，2026-09-04 建）= 调整与开发用，起点与 main 同步。开发树经符号链接共享主仓实体（`.venv` / `.env` / `data/ashare.duckdb`，DuckDB 同锁域）——**两树勿同时写库**，写库前照旧确认无进程在跑。本地分支：main（主线）+ dev（开发）。DB 实体（5.8GB）与 `.env` 在仓内但勿提交。
 >
-> **架构现役基线（2026-09-03 简化版，七折口径）**：market 平均 **+16.6%/夏普 1.19** vs 半年重置等权基准 +5.6%（超额 **+11.0pp**，5/7 折为正；最差折 F4 −18.2% vs 基准 −16.3%）；模型平均 test IC/ICIR：**20d 0.135/0.99、6d 0.103/0.88、open2d 0.064/0.45**；主窗口（时点池口径）超额 **+3.84%**。
+> **架构现役基线**：收益口径 = 2026-09-03 简化版全链七折（market 平均 **+16.6%/夏普 1.19** vs 基准 +5.6%，超额 **+11.0pp**，5/7 折为正）+ 主窗口超额 **+3.84%**；IC 口径 = 2026-09-04 终局七折（20d=A 版 32 清单、6d 11 / open2d 11 新清单，早停 50，gb 1000 树+早停 50，leaves=16 实测）：**20d 0.135/1.00（回满 A）、6d 0.100/0.78、open2d 0.064/0.48**，31.8 分钟（--skip-backtest）；num_leaves 终值 **12**（16/8 七折与主窗双口径相当时用户取中，主窗 0.092/0.086/0.054 校验同族）。2026-09-04 换血四臂归因：20d 三复合因子（HighVolCrowd/AmountConc/LimitUpStreak）边际贡献为负（F7 IC 转负）已出模，HighVolCrowd_5d 留任 6d/open2d，Trend_strength 系 20d 承载因子（单变量 IC≈0 但交互贡献实），早停 10/50 对主模型影响可忽略。
 >
-> **纪律**：F1-F6 做开发迭代、F7/新数据终裁；收益判定看折超额/alpha（主窗口 ≈ 0.53×池 beta + 年化 ~13% alpha）。裁定史与实验全记录在 agent memory（dual-regression-bench-status）；spec/plan 见 `docs/superpowers/`。
+> 裁定史与实验全记录在 agent memory（dual-regression-bench-status）；spec/plan 见 `docs/superpowers/`。
 
 ## Project Overview
 
@@ -13,13 +15,13 @@ Quantlab 是一个 **A股主板微盘股量化选股系统**（时点池 1-40 �
 ```
 Tushare 数据 → DuckDB 存储（data/pull）
   → 因子管道（factors/update：增量日更 + --full 全量；公式因子 Polars）
-  → 模型因子（factors/build_gb_gap1d：全局 OOF 日更 + 随折同步 scoped，双池共用）
+  → 模型因子（factors/build_gb_gap1d：权重档在=秒级补前沿，档无/删档=全局 OOF 重建并落档；随折同步 scoped，双池共用）
   → 回归模型训练（run_lgb.py，三主模型，L1 目标 + 输出校准；清单=人工裁定 json）
   → 融合分 → 回测（backtest/run_lgb.py，开盘市价模拟器内置）→ HTML 预测报告（三级降级）
   → 泄漏断言（_leak_check.py）+ 折 CV（fold_cv.py）
 ```
 
-数据更新标准四步（原 cron 自动化已于 2026-09-04 删除，现手动执行）：`data.pull` → `factors.update` → `factors.build_gb_gap1d`（全局 OOF，分钟级，刷新全历史+前沿）→ `forecast_display/generate_lgb.py`（fail-fast 顺序，前步失败即停；模块路径是契约，改名需全链核对）。
+数据更新标准四步（原 cron 自动化已于 2026-09-04 删除，现手动执行）：`data.pull` → `factors.update` → `factors.build_gb_gap1d`（权重档在=秒级补前沿，档无=全局 OOF 重建并落档）→ `forecast_display/generate_lgb.py`（fail-fast 顺序，前步失败即停；模块路径是契约，改名需全链核对）。一体化入口 **`run_daily.py`**（2026-09-17）：无参数一键跑四步——内部容忍 pull 预期 exit 1，终检=当日 L1 完整报告，exit 0=成功；stdout 人话摘要，全程留痕 `data/pipeline_run.log`，供人/Agent/定时任务按退出码判定。
 
 ## Technology Stack
 
@@ -47,8 +49,8 @@ quantlab/
 │   ├── store.py             # ★ 因子表 SQL 唯一点（铁律）：读写/对账/列操作/staleness_audit；表名一律经 spec
 │   ├── update.py            # ★ 因子管道编排：增量日更（日期+股票级对账）+ --full 全量重建；compute_panel 计算内核
 │   ├── integrity.py         # 完整性校验（硬失败 exit 1 / 软警告；integrity_report_{pool}.json）
-│   ├── build_gb_gap1d.py    # XGBoost 隔夜跳空因子（--pool；全局 OOF 日更 + --cutoff/--through scoped 折同步；双池共用，2026-09-04 起唯一 ML 因子）
-│   └── selected_{pool}_{model}.json # 各池各模型入模清单（mb1：20d 32/6d 10/open2d 11；微盘：20d 32/6d 5/open2d 4）
+│   ├── build_gb_gap1d.py    # XGBoost 隔夜跳空因子（--pool；权重档在=秒级补前沿、档无/删档=全量重建并落档 + --cutoff/--through scoped 折同步；双池共用，2026-09-04 起唯一 ML 因子）
+│   └── selected_{model}.json     # ★ 全池统一入模清单（20d 32=A 版/6d 11/open2d 11；路径单点 config.selected_manifest_path，2026-09-04 微盘清单删除不再按池维护）
 │
 ├── strategies/              # 策略库（池无关）
 │   ├── labels.py            # ★ 标签（compute_median_open 回归标签 + compute_forward_returns 门禁基准 + compute_nextopen_limit_mask 比率口径）；泄漏断言 C4 依赖其源码可 inspect
@@ -71,7 +73,7 @@ quantlab/
 │   ├── trading_calendar.py / lock.py / _ts.py / build_industry.py（pull 子进程调用）
 │   └── ashare.duckdb        # DB 实体（勿提交）
 │
-├── models/{pool}/           # lgb_{model}.joblib ×3（单文件不留档，折训练直接覆盖）+ gb_gap1d.joblib（scoped 折同步落盘，全局模式不落盘）
+├── models/{pool}/           # lgb_{model}.joblib ×3（单文件不留档，折训练直接覆盖）+ gb_gap1d.joblib（全局终段缓存档：档在=增量补值，删档=触发全量重建）
 ├── document/                # 参考资料：llm_factor_mining（300 假设库）/ alpha101 论文 / tushare API 文档
 └── docs/superpowers/        # spec 与 plan
 ```
@@ -100,18 +102,18 @@ quantlab/
 对主窗口盘上产物四类断言（43 项，exit 1=有失败）：C1 训练掩码终点、C2 校准尾段、C3 预测行集与复刻过滤链逐行一致、C4 标签函数源码只含 `shift(-d)` + 合成面板对拍。折产物由 `fold_cv.py` 内置 `leak_checks` 覆盖。重训/改标签/改 buffer 后必跑。
 
 ### 6. 折 CV 验证框架（`fold_cv.py`）
-连续 7 折半年窗（F1=2022H2 … F7=2025-06~2026-06），训练起点锁 2020 扩张窗口，每折 = **ML 因子同步训练（scoped 防泄漏：训练截止=折 test_start、测试窗冻结模型推理）→ 三主模型固定主清单训练（权重覆盖主路径）→ 泄漏断言 → market 回测**；汇总含每模型 test IC/ICIR + 收益/夏普。换清单 = tmp 重筛 + 就地改唯一 json（note 留痕）→ run_lgb + fold_cv 即新基线。
+连续 7 折半年窗（F1=2022H2 … F7=2025-06~2026-06），训练起点锁 2020 扩张窗口，每折 = **ML 因子同步训练（scoped 防泄漏：训练截止=折 test_start、测试窗冻结模型推理）→ 三主模型固定主清单训练（权重覆盖主路径）→ 泄漏断言 → market 回测**；汇总含每模型 test IC/ICIR + 收益/夏普。换清单 = tmp 重筛 + 就地改统一 json（note 留痕）→ run_lgb + fold_cv 即新基线。
 
 ### 7. 股票池时点化与 ST/退市三层防御
 - **池时点化**：沪深300式半年度快照（pool_snapshots 表，`pools/membership.py` 单源：查询 API + 快照构建器）；带宽 **1~40 亿流通市值**（通胀调整带）+ 主板 + 次新排除（上市 <252 交易日）；生效日=6/12 月首个交易日、选样截止=前一月末；基准=半年重置等权指数；宇宙口径与旧版本不可直接比较
-- **现役双池**：`mainboard_all`（全 A 主板，**现役主工作线与默认池**，2026-09-04 用户裁定）与 `mainboard_microcap`（微盘，**封存不动**——2026-09-04 已换血 gb 并重训但七折未跑，战力仍以 nn 时代口径为准）；横截面参考系按池隔离，绝不可共表。池感知入口 = update/integrity/gb/run_lgb/_leak_check/fold_cv/backtest/generate_lgb（均有 `--pool`，**缺省 = env `QUANTLAB_POOL` / mainboard_all**；操作微盘须显式 `--pool mainboard_microcap`）；`data/pull`、`strategies/*`、`extra_factors.py` 计算内核不感知池。产物池命名 selected_{pool}_{model}.json / integrity_report_{pool}.json / fold_cv_report_{pool}.json（跨池互覆写已根治）。池代码一律走 membership（config 无 json 池读取）
+- **现役双池**：`mainboard_all`（全 A 主板，**现役主工作线与默认池**，2026-09-04 用户裁定）与 `mainboard_microcap`（微盘，**封存不动**）；横截面参考系按池隔离，绝不可共表。**入模清单全池统一**（2026-09-04 用户裁定：微盘清单已删，任何池训练一律读 `factors/selected_{model}.json` 单列表，config.selected_manifest_path 单点）。池感知入口 = update/integrity/gb/run_lgb/_leak_check/fold_cv/backtest/generate_lgb（均有 `--pool`，**缺省 = env `QUANTLAB_POOL` / mainboard_all**；操作微盘须显式 `--pool mainboard_microcap`）；`data/pull`、`strategies/*`、`extra_factors.py` 计算内核不感知池。产物池命名 integrity_report_{pool}.json / fold_cv_report_{pool}.json（跨池互覆写已根治）。池代码一律走 membership（config 无 json 池读取）
 - **ST/退市**（时点口径，三层）：① 日度 IsST 因子（namechange 区间解析，含变级修复）② delist_info（date >= delist_date）③ 训练排斥语义="仅训练"（ST/退市/封板/标签远引用越界不进训练但预测照常输出，回测宇宙不被 T+1 信息条件化；回测候选过滤在模拟器内执行）
 
 ### 8. IC 口径
 测试集 IC 剔除：① 次日开盘封板观测（`compute_nextopen_limit_mask`，纯比率判断 ±0.05% 容差）② 当日 IsST=1。训练集同样排除。
 
 ### 9. ML 因子（模型因子）
-- **gb_gap1d**（XGBoost，双池在册：微盘 6d/open2d + mb1 6d/open2d 各含 1 列）：唯一 ML 因子（nn_gap1d 已 2026-09-04 整体退役删除，微盘清单同日 nn→gb 换血）；随折同步训练（终态权重 `models/{pool}/gb_gap1d.joblib`，训练截止=F7 test_start）；日更 = 全局 OOF 重建（分钟级，2018-12 前缺失由 Boost 容忍）
+- **gb_gap1d**（XGBoost，统一清单 6d/open2d 各含 1 列）：唯一 ML 因子（nn_gap1d 已 2026-09-04 整体退役删除）；日更 = 权重档增量补值（`models/{pool}/gb_gap1d.joblib` = 全局终段缓存 {model, features, seg_start}：档在只补表内 NULL 前沿行、秒级，与全量重建同模型同特征逐位等价；档无/删档 = 全局 OOF 重建并落档、~4 分钟；2018-12 前缺失由 Boost 容忍）；随折同步 scoped 训练（不再落盘，防覆写日更缓存档）；**无校验（2026-09-14 用户裁定）**——段滚动（约半年一次）/历史数据重述后档会陈旧，不检测不报错，删档即愈（建议半年一删）
 - 因子表列所有权：公式因子列归 factors/update；gb_/nn_ 列归各构建脚本；全量重建自动保全他方列
 
 ### 10. DuckDB 单一数据源
@@ -121,10 +123,10 @@ quantlab/
 模型训练/回测/判断只用 2020-01-01 起的交易日；数据装载最早回看 2019-01-01（最长因子回看 ≤1 年 headroom）。单源 `dataset.DATA_FLOOR`，`load_factors/load_kline` 钳制式封顶——2020 前行集本就被 `training_panel_index` 截去，封顶对训练/预测/回测零漂移，纯装载瘦身。
 
 ### 12. 挖矿 = 临时脚本纪律（挖矿层已删，无正式入口）
-一律 tmp/ 脚本（gitignored）；积木 = `dataset.load_factors(cols=)`（按需列）+ `strategies.lgb._rank_ic_np` + `factors.store`。纪律：加因子看 train-test 泛化缺口；冗余对全池 max（<0.75 增量/>0.95 冗余）；强因子替换弱因子优先。
+一律 tmp/ 脚本（gitignored）；积木 = `dataset.load_factors(cols=)`（按需列）+ `strategies.lgb._rank_ic_np` + `factors.store`。
 
 ### 13. 已判死清单（勿再提出）
-close 锚 open2d ｜ limit 执行语义（已物理删除）｜ qfq 水平因子 ｜ 显式门控逻辑（门控类非线性关系由模型自学）｜ 模型因子入簇竞争 ｜ ai_gz2000_*（泄漏已删）｜ 长空信号当版本依据 ｜ mf_ 注册表机制 ｜ gap1d 主模型（已降位归 ML 因子层）｜ nn_gap1d（MLP 跳空因子，2026-09-04 整体删除，微盘清单已换 gb_gap1d）
+close 锚 open2d ｜ limit 执行语义（已物理删除）｜ qfq 水平因子 ｜ 显式门控逻辑（门控类非线性关系由模型自学）｜ 模型因子入簇竞争 ｜ ai_gz2000_*（泄漏已删）｜ 长空信号当版本依据 ｜ mf_ 注册表机制 ｜ gap1d 主模型（已降位归 ML 因子层）｜ nn_gap1d（MLP 跳空因子，2026-09-04 整体删除）｜ gb 固定 300 树（2026-09-04 用户裁定弃用：早停判据 RMSE 与 IC 最优不同点、因子级差 ~1pp 但模型级无差，终局=1000 树上限+早停 50）
 
 ### 14. 数据库表清单
 stock_info/daily_raw/daily_basic/daily_kline(VIEW)/cyq_perf/industry/index_daily/namechange/delist_info/trading_calendar/pending_pulls/macro_daily(shibor)。
@@ -135,11 +137,15 @@ stock_info/daily_raw/daily_basic/daily_kline(VIEW)/cyq_perf/industry/index_daily
 所有命令默认 `mainboard_all` 池（2026-09-04 用户裁定；env `QUANTLAB_POOL` 或各入口 `--pool` 切换）；解释器用 `.venv/bin/python`（系统 python3 无 duckdb）。
 
 ### 数据更新（四步流水线，手动执行）
+> 注：新鲜交易日跑链时 `data.pull` 末尾的完整性门必然 exit 1（行情刚到位、
+> 因子未算是时序必然，属预期噪声）——pull 后照常续跑后三步，勿把四步写成
+> 单条 `&&` 链。
 ```bash
+python run_daily.py                 # ★ 一键四步（exit 0 = 当日 L1 报告；四步幂等可重跑）
 python -m data.pull            # 增量拉取（勿用 --full，2-4 小时）
 python -m factors.update       # 增量因子（--dry-run 预览 / --backfill-stocks 回补）
 python -m factors.update --full   # 全量重建 factor_values（勿轻易运行）
-python -m factors.build_gb_gap1d   # gb 因子全局 OOF 重建（~1-3 分钟，刷新全历史+前沿；--pool 可换池）
+python -m factors.build_gb_gap1d   # gb 因子：权重档在=秒级补前沿；档无/删 models/{pool}/gb_gap1d.joblib=全量重建并落档（~4 分钟；--pool 可换池）
 python -m factors.integrity    # 独立完整性校验
 python -m pools.membership     # 重建池快照（半年度，通常 6/12 月跑一次）
 ```

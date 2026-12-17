@@ -40,7 +40,7 @@ import duckdb
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from config import DB_PATH, ROOT
+from config import DB_PATH, ROOT, selected_manifest_path
 from pools.spec import get_pool, PoolSpec
 from pools.membership import union_codes
 from . import store
@@ -229,7 +229,7 @@ def run_checks(con: duckdb.DuckDBPyConnection, pool: str | None = None) -> dict:
             return
         fv_cols = set(store.columns(con, spec))
         cols_to_check = []
-        sel_path = Path(__file__).parent / f"selected_{spec.name}_20d.json"
+        sel_path = selected_manifest_path("20d")  # 全池统一单列表（2026-09-04）
         if sel_path.exists():
             sel = json.loads(sel_path.read_text(encoding="utf-8"))
             cols_to_check += [c for c in sel.get("selected_factors", [])

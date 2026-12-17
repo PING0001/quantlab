@@ -362,7 +362,9 @@ def compute_non_alpha_factors(df_long: pl.DataFrame) -> pl.DataFrame:
         .otherwise(None).alias("StockIndexCorr_20d"),
         (pl.col("amount").rolling_mean(5, min_periods=1).over("vt_symbol")
          / pl.col("amount").rolling_mean(60, min_periods=1).over("vt_symbol")).alias("AmountShrink_5_60"),
-        pl.when((spike == 1) & (spike5 <= 1)).then(spike).otherwise(None).alias("FirstVolumeSpike_5d"),
+        # 2026-09-04 用户裁定：无事件日=0；NULL 只表"无法计算"（如无 kline 行），
+        # 不表"确定无事件"——事件型因子语义修正，存量列已按同式重算回写
+        pl.when((spike == 1) & (spike5 <= 1)).then(spike).otherwise(0.0).alias("FirstVolumeSpike_5d"),
         (a2_sum / (a_sum * a_sum)).alias("AmountConc_20d"),
         op_ratio.rolling_mean(20, min_periods=10).over("vt_symbol").alias("OpenPos_mean_20d"),
         pl.col("_lup_streak").rolling_max(60, min_periods=1).over("vt_symbol").alias("LimitUpStreakMax_60d"),

@@ -111,6 +111,16 @@ SELECTED_FACTORS = (
 )
 
 
+def selected_manifest_path(model: str) -> Path:
+    """入模清单单点路径：factors/selected_{model}.json（全池唯一维护对象）。
+
+    2026-09-04 用户裁定：微盘因子列表全部删除，不再按池维护清单——任何池
+    的训练/折训练/integrity 一律读本单列表（原 selected_{pool}_{model}.json
+    按池命名已废）。文件缺失属操作错误，调用方 fail-fast，不回落全清单。
+    """
+    return ROOT / "factors" / f"selected_{model}.json"
+
+
 # ---- Model registry (dual regression bench, spec 2026-08-20 §3.1) ----
 # 模型名 = 标签窗口末端交易日（T+16~T+20 -> "20d"，T+4~T+6 -> "6d"）
 MODEL_CONFIGS = {
