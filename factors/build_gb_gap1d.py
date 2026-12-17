@@ -18,14 +18,24 @@ mlp_ 前缀保留给深度学习族；列所有权归本脚本。
   管道  = expanding walk-forward OOF：2015 起，≥960 交易日出 OOS，每 120 交易日
           重训，训练尾段截 label_buffer=6（目标最远引用 T+1，1+5 安全边际）
   产出  = 池因子表（spec.factor_table）列 gb_gap1d（本脚本拥有列所有权；全历史重建覆盖旧值）
+          + 权重档 models/{pool}/gb_gap1d.joblib = 全局终段缓存
+            {model, features, seg_start}（增量流水线用；删除即触发全量重建）
+
+日更行为（2026-09-14 用户裁定：无 CLI 参数、无校验）：
+  全局模式默认走权重档——档在 → 只补表内 gb 为 NULL 的日期（date >= 档内
+  seg_start，即终段覆盖域，与全量重建同模型同特征逐位等价），秒级；档无 /
+  旧格式（scoped 时代无 seg_start 字段）→ 全量重建并落档。想强制重建 =
+  手动删 models/{pool}/gb_gap1d.joblib 再跑。已知取舍：段滚动（约半年一次）
+  或历史数据重述后档会陈旧，不检测不报错，删档即愈。
 
 验收基准（过去实测）：最强单因子 Gap_pct 的 IC 0.089；gap1d 主模型
 （35 因子 LightGBM）IC ~0.19；早期带 OHLCV 的迭代版（100 列 + 9 因子）
 IC 0.1912（已归档删除）。
 
 Usage:
-    python -m factors.build_gb_gap1d                     # 默认池（env/现役=mainboard_all）
+    python -m factors.build_gb_gap1d                     # 默认池（env/现役=mainboard_all）；档在=增量，档无=全量+落档
     python -m factors.build_gb_gap1d --pool mainboard_all
+    rm models/<pool>/gb_gap1d.joblib                      # 想强制全量重建 = 删档（档本身就是开关）
 """
 from __future__ import annotations
 
@@ -117,11 +127,13 @@ def load_panel(spec: PoolSpec) -> tuple[pd.DataFrame, pd.Series]:
 
 def walk_forward_oof(X: pd.DataFrame, y: pd.Series,
                      cutoff: str | None = None,
-                     through: str | None = None) -> tuple[pd.Series, object | None]:
+                     through: str | None = None) -> tuple[pd.Series, object | None,
+                                                          pd.Timestamp | None]:
     """cutoff=None：全局 OOF（行为不变）。scoped 模式（fold_cv 折同步）：
     段起点 >= cutoff 不再重训；跨 cutoff 首段做满量冻结拟合（数据 <
     cutoff − LABEL_BUFFER，复用 buffered_train_end 单源），冻结模型推理到
-    through——折测试窗特征零测试期信息。返回 (预测 Series, 终态模型)。"""
+    through——折测试窗特征零测试期信息。返回 (预测 Series, 终态模型, 终段首日)；
+    终段首日 = 最后一次迭代的段起点，权重档补值范围与段滚动共用此口径。"""
     dates = X.index.get_level_values("date")
     uniq_all = dates.unique().sort_values()
     cutoff_ts = pd.Timestamp(cutoff) if cutoff else None
@@ -129,6 +141,7 @@ def walk_forward_oof(X: pd.DataFrame, y: pd.Series,
     n = len(uniq)
     preds_parts = []
     last = None
+    seg_start = None          # 终段首日（每次迭代覆盖；终值 = 最后一段起点）
     frozen = False
     i = MIN_TRAIN_DAYS
     while i < n:
@@ -150,13 +163,57 @@ def walk_forward_oof(X: pd.DataFrame, y: pd.Series,
                 m = fit_segment(X, yt, ok)
                 last = m
             frozen = True
+        seg_start = uniq[i]
         if last is not None:
             Xs = X.loc[seg_mask]
             if len(Xs):
                 preds_parts.append(pd.Series(last.predict(Xs.values), index=Xs.index))
         i += CADENCE
     preds = pd.concat(preds_parts) if preds_parts else pd.Series(dtype=float)
-    return preds, last
+    return preds, last, seg_start
+
+
+def frontier_fill(spec: PoolSpec, cache_path: Path) -> bool:
+    """权重档增量路径（全局模式）：档在 → 只补表内 gb 为 NULL 的日期。
+
+    补值范围 = date >= 档内 seg_start 的 NULL 行——与全量重建对终段的
+    覆盖同模型同特征逐位等价；更早日期的 NULL（如 2018-12 前设计性缺失、
+    旧段内部缺口）不补，留给全量重建。无校验（2026-09-14 用户裁定）：
+    段滚动/数据重述导致的陈旧不检测，删档即愈。返回 False 仅当档缺
+    seg_start 字段（scoped 时代旧格式）——调用方转全量重建完成迁移。
+    """
+    t0 = time.time()
+    cache = joblib.load(cache_path)
+    seg_start = cache.get("seg_start")
+    if seg_start is None:
+        return False
+    model, feats = cache["model"], cache["features"]
+
+    con = duckdb.connect(str(DB_PATH), read_only=True)
+    null_dates = [r[0] for r in con.execute(
+        f"SELECT DISTINCT date FROM {spec.factor_table} "
+        f"WHERE {COL} IS NULL AND date >= ? ORDER BY date", [seg_start]).fetchall()]
+    if not null_dates:
+        con.close()
+        print(f"[{COL}] 池 {spec.name} 权重档在（段起点 {seg_start}），前沿无缺口，跳过"
+              f" | 耗时 {time.time() - t0:.1f}s")
+        return True
+    fv = store.load_panel(con, spec, cols=feats, start=null_dates[0])
+    con.close()
+    fv = fv[fv["date"].isin(set(null_dates))]
+    X = fv.set_index(["code", "date"])[feats]
+    pdf = pd.DataFrame({"code": fv["code"].to_numpy(),
+                        "date": fv["date"].to_numpy(),
+                        "value": model.predict(X.values)})
+
+    con_w = duckdb.connect(str(DB_PATH))
+    matched = store.fill_column_nulls(con_w, spec, COL, pdf)
+    con_w.execute("CHECKPOINT")
+    con_w.close()
+    print(f"[{COL}] 池 {spec.name} 增量补值（权重档段起点 {seg_start}）：{len(null_dates)} 个日期"
+          f"（{null_dates[0]} ~ {null_dates[-1]}），提交 {len(pdf):,} 行 / matched {matched:,} 行"
+          f" | 耗时 {time.time() - t0:.1f}s")
+    return True
 
 
 def main():
@@ -172,12 +229,19 @@ def main():
         ap.error("--cutoff 与 --through 必须成对使用")
     spec = get_pool(args.pool)
 
+    # 权重档开关（仅全局模式）：档在=增量补值；档无/旧格式=落全量重建
+    cache_path = spec.model_dir() / f"{COL}.joblib"
+    if args.cutoff is None and cache_path.exists():
+        if frontier_fill(spec, cache_path):
+            return
+        print(f"[{COL}] 池 {spec.name} 权重档为旧格式（缺段起点），转全量重建并落新档")
+
     t0 = time.time()
     print(f"[{COL}] 池 {spec.name} 加载面板（{len(FORMULA_FACTORS)} 公式因子，无原始 OHLCV）...")
     X, y = load_panel(spec)
     print(f"  面板 {len(X):,} 行 × {X.shape[1]} 列；有效目标 {y.notna().sum():,} 行")
 
-    preds, final_model = walk_forward_oof(X, y, cutoff=args.cutoff, through=args.through)
+    preds, final_model, seg_start = walk_forward_oof(X, y, cutoff=args.cutoff, through=args.through)
     print(f"  OOS 预测 {len(preds):,} 行，训练耗时 {(time.time() - t0) / 60:.1f} 分钟"
           f"{'（scoped: cutoff=' + args.cutoff + ' through=' + args.through + '）' if args.cutoff else ''}")
 
@@ -216,11 +280,12 @@ def main():
     con_w.close()
     print(f"  写入 {COL}@{spec.factor_table}: matched {n_match:,} rows | "
           f"总耗时 {(time.time() - t0) / 60:.1f} 分钟")
-    if args.cutoff is not None and final_model is not None:
-        wpath = spec.model_dir() / f"{COL}.joblib"
+    if args.cutoff is None and final_model is not None:
+        cache_path.parent.mkdir(parents=True, exist_ok=True)
         joblib.dump({"model": final_model, "features": FORMULA_FACTORS,
-                     "cutoff": args.cutoff}, wpath)
-        print(f"  终态权重（折同步，跑后保留供实盘）: {wpath}")
+                     "seg_start": str(seg_start)[:10]}, cache_path)
+        print(f"  权重档已写入: {cache_path}（段起点 {str(seg_start)[:10]}；"
+              f"日常增量补值用，删除即触发全量重建）")
 
 
 if __name__ == "__main__":

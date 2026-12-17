@@ -15,13 +15,13 @@ Quantlab 是一个 **A股主板微盘股量化选股系统**（时点池 1-40 �
 ```
 Tushare 数据 → DuckDB 存储（data/pull）
   → 因子管道（factors/update：增量日更 + --full 全量；公式因子 Polars）
-  → 模型因子（factors/build_gb_gap1d：全局 OOF 日更 + 随折同步 scoped，双池共用）
+  → 模型因子（factors/build_gb_gap1d：权重档在=秒级补前沿，档无/删档=全局 OOF 重建并落档；随折同步 scoped，双池共用）
   → 回归模型训练（run_lgb.py，三主模型，L1 目标 + 输出校准；清单=人工裁定 json）
   → 融合分 → 回测（backtest/run_lgb.py，开盘市价模拟器内置）→ HTML 预测报告（三级降级）
   → 泄漏断言（_leak_check.py）+ 折 CV（fold_cv.py）
 ```
 
-数据更新标准四步（原 cron 自动化已于 2026-09-04 删除，现手动执行）：`data.pull` → `factors.update` → `factors.build_gb_gap1d`（全局 OOF，分钟级，刷新全历史+前沿）→ `forecast_display/generate_lgb.py`（fail-fast 顺序，前步失败即停；模块路径是契约，改名需全链核对）。
+数据更新标准四步（原 cron 自动化已于 2026-09-04 删除，现手动执行）：`data.pull` → `factors.update` → `factors.build_gb_gap1d`（权重档在=秒级补前沿，档无=全局 OOF 重建并落档）→ `forecast_display/generate_lgb.py`（fail-fast 顺序，前步失败即停；模块路径是契约，改名需全链核对）。一体化入口 **`run_daily.py`**（2026-09-17）：无参数一键跑四步——内部容忍 pull 预期 exit 1，终检=当日 L1 完整报告，exit 0=成功；stdout 人话摘要，全程留痕 `data/pipeline_run.log`，供人/Agent/定时任务按退出码判定。
 
 ## Technology Stack
 
@@ -49,7 +49,7 @@ quantlab/
 │   ├── store.py             # ★ 因子表 SQL 唯一点（铁律）：读写/对账/列操作/staleness_audit；表名一律经 spec
 │   ├── update.py            # ★ 因子管道编排：增量日更（日期+股票级对账）+ --full 全量重建；compute_panel 计算内核
 │   ├── integrity.py         # 完整性校验（硬失败 exit 1 / 软警告；integrity_report_{pool}.json）
-│   ├── build_gb_gap1d.py    # XGBoost 隔夜跳空因子（--pool；全局 OOF 日更 + --cutoff/--through scoped 折同步；双池共用，2026-09-04 起唯一 ML 因子）
+│   ├── build_gb_gap1d.py    # XGBoost 隔夜跳空因子（--pool；权重档在=秒级补前沿、档无/删档=全量重建并落档 + --cutoff/--through scoped 折同步；双池共用，2026-09-04 起唯一 ML 因子）
 │   └── selected_{model}.json     # ★ 全池统一入模清单（20d 32=A 版/6d 11/open2d 11；路径单点 config.selected_manifest_path，2026-09-04 微盘清单删除不再按池维护）
 │
 ├── strategies/              # 策略库（池无关）
@@ -73,7 +73,7 @@ quantlab/
 │   ├── trading_calendar.py / lock.py / _ts.py / build_industry.py（pull 子进程调用）
 │   └── ashare.duckdb        # DB 实体（勿提交）
 │
-├── models/{pool}/           # lgb_{model}.joblib ×3（单文件不留档，折训练直接覆盖）+ gb_gap1d.joblib（scoped 折同步落盘，全局模式不落盘）
+├── models/{pool}/           # lgb_{model}.joblib ×3（单文件不留档，折训练直接覆盖）+ gb_gap1d.joblib（全局终段缓存档：档在=增量补值，删档=触发全量重建）
 ├── document/                # 参考资料：llm_factor_mining（300 假设库）/ alpha101 论文 / tushare API 文档
 └── docs/superpowers/        # spec 与 plan
 ```
@@ -113,7 +113,7 @@ quantlab/
 测试集 IC 剔除：① 次日开盘封板观测（`compute_nextopen_limit_mask`，纯比率判断 ±0.05% 容差）② 当日 IsST=1。训练集同样排除。
 
 ### 9. ML 因子（模型因子）
-- **gb_gap1d**（XGBoost，统一清单 6d/open2d 各含 1 列）：唯一 ML 因子（nn_gap1d 已 2026-09-04 整体退役删除）；随折同步训练（终态权重 `models/{pool}/gb_gap1d.joblib`，训练截止=F7 test_start）；日更 = 全局 OOF 重建（分钟级，2018-12 前缺失由 Boost 容忍）
+- **gb_gap1d**（XGBoost，统一清单 6d/open2d 各含 1 列）：唯一 ML 因子（nn_gap1d 已 2026-09-04 整体退役删除）；日更 = 权重档增量补值（`models/{pool}/gb_gap1d.joblib` = 全局终段缓存 {model, features, seg_start}：档在只补表内 NULL 前沿行、秒级，与全量重建同模型同特征逐位等价；档无/删档 = 全局 OOF 重建并落档、~4 分钟；2018-12 前缺失由 Boost 容忍）；随折同步 scoped 训练（不再落盘，防覆写日更缓存档）；**无校验（2026-09-14 用户裁定）**——段滚动（约半年一次）/历史数据重述后档会陈旧，不检测不报错，删档即愈（建议半年一删）
 - 因子表列所有权：公式因子列归 factors/update；gb_/nn_ 列归各构建脚本；全量重建自动保全他方列
 
 ### 10. DuckDB 单一数据源
@@ -137,11 +137,15 @@ stock_info/daily_raw/daily_basic/daily_kline(VIEW)/cyq_perf/industry/index_daily
 所有命令默认 `mainboard_all` 池（2026-09-04 用户裁定；env `QUANTLAB_POOL` 或各入口 `--pool` 切换）；解释器用 `.venv/bin/python`（系统 python3 无 duckdb）。
 
 ### 数据更新（四步流水线，手动执行）
+> 注：新鲜交易日跑链时 `data.pull` 末尾的完整性门必然 exit 1（行情刚到位、
+> 因子未算是时序必然，属预期噪声）——pull 后照常续跑后三步，勿把四步写成
+> 单条 `&&` 链。
 ```bash
+python run_daily.py                 # ★ 一键四步（exit 0 = 当日 L1 报告；四步幂等可重跑）
 python -m data.pull            # 增量拉取（勿用 --full，2-4 小时）
 python -m factors.update       # 增量因子（--dry-run 预览 / --backfill-stocks 回补）
 python -m factors.update --full   # 全量重建 factor_values（勿轻易运行）
-python -m factors.build_gb_gap1d   # gb 因子全局 OOF 重建（~1-3 分钟，刷新全历史+前沿；--pool 可换池）
+python -m factors.build_gb_gap1d   # gb 因子：权重档在=秒级补前沿；档无/删 models/{pool}/gb_gap1d.joblib=全量重建并落档（~4 分钟；--pool 可换池）
 python -m factors.integrity    # 独立完整性校验
 python -m pools.membership     # 重建池快照（半年度，通常 6/12 月跑一次）
 ```
